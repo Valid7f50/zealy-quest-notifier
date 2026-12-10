@@ -259,14 +259,18 @@ def process_campaign(campaign, current_quests, campaign_state, token, chat_id, n
 
         # The first successful scan is a quiet baseline, not a mass announcement.
         if previous is None:
-            record.setdefault("new_notified", not was_initialized)
+            record.setdefault("new_notified", False)
             record.setdefault("timer_reminded", False)
             record.setdefault("unlock_notified", False)
+            if was_initialized:
+                telegram_send(token, chat_id, build_message("new", campaign, quest))
+                record["new_notified"] = True
+                sent_count += 1
+            else:
+                # First scan quietly establishes the baseline.
+                record["new_notified"] = True
         elif not record.get("new_notified", False):
-            telegram_send(
-                token, chat_id,
-                build_message("new", campaign, quest),
-            )
+            telegram_send(token, chat_id, build_message("new", campaign, quest))
             record["new_notified"] = True
             sent_count += 1
 
