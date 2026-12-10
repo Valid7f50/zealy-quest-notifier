@@ -2,7 +2,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
-from src.monitor import process_campaign, quest_link
+from src.monitor import build_project_added_message, process_campaign, quest_link
 
 
 class MonitorRuleTests(unittest.TestCase):
@@ -108,6 +108,15 @@ class MonitorRuleTests(unittest.TestCase):
             "https://zealy.io/cw/agent7/questboard/category-456/quest-123",
         )
 
+
+    def test_project_added_message_includes_project_and_questboard_link(self):
+        message = build_project_added_message({
+            "name": "NewProject",
+            "url": "https://zealy.io/cw/newproject/questboard",
+        })
+        self.assertIn("New project added to monitoring", message)
+        self.assertIn("NewProject", message)
+        self.assertIn("https://zealy.io/cw/newproject/questboard", message)
 
 if __name__ == "__main__":
     unittest.main()
