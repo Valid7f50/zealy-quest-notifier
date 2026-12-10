@@ -35,6 +35,9 @@ jobs:
       - name: Validate Python syntax
         run: python -m py_compile src/monitor.py
 
+      - name: Test notification rules
+        run: python -m unittest discover -s tests -v
+
       - name: Monitor Zealy campaigns
         env:
           DATA_REPO_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
