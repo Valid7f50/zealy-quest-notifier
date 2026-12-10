@@ -229,20 +229,23 @@ def build_message(kind, campaign, quest, unlock_at=None):
     reward_line = f"\n<b>Reward:</b> {html.escape(reward)}" if reward else ""
 
     if kind == "new":
-        heading = "🆕 <b>New Zealy quest</b>"
+        # Put the project first so it remains visible in compact Telegram previews.
+        heading = f"🆕 <b>{community} | New quest</b>"
+        community_line = ""
     elif kind == "reminder":
         local_time = unlock_at.astimezone(timezone(timedelta(hours=1)))
         heading = "⏰ <b>Quest unlock reminder</b>"
+        community_line = f"\n<b>Community:</b> {community}"
         reward_line += (
             f"\n<b>Unlocks:</b> {local_time.strftime('%d %b %Y, %I:%M %p')} WAT"
             f"\n<b>Reminder:</b> 11 minutes before opening"
         )
     else:
         heading = "🔓 <b>Quest is now available</b>"
+        community_line = f"\n<b>Community:</b> {community}"
 
     return (
-        f"{heading}\n"
-        f"<b>Community:</b> {community}\n"
+        f"{heading}{community_line}\n"
         f"<b>Quest:</b> {name}\n"
         f"<b>Category:</b> {category}"
         f"{reward_line}\n"
