@@ -210,6 +210,16 @@ def telegram_send(token, chat_id, text):
     return True
 
 
+def try_send(token, chat_id, message, errors, context):
+    try:
+        telegram_send(token, chat_id, message)
+        return True
+    except Exception as exc:
+        errors.append(f"{context}: {exc}")
+        print(f"ERROR sending Telegram notification ({context}): {exc}")
+        return False
+
+
 def build_message(kind, campaign, quest, unlock_at=None):
     name = html.escape(quest["name"])
     community = html.escape(campaign["name"])
@@ -240,7 +250,7 @@ def build_message(kind, campaign, quest, unlock_at=None):
     )
 
 
-def process_campaign(campaign, current_quests, campaign_state, token, chat_id, now):
+def process_campaign(campaign, current_quests, campaign_state, token, chat_id, now, notification_errors):
     was_initialized = campaign_state.get("initialized", False)
     old_quests = campaign_state.get("quests", {})
     next_quests = {}
@@ -263,16 +273,22 @@ def process_campaign(campaign, current_quests, campaign_state, token, chat_id, n
             record.setdefault("timer_reminded", False)
             record.setdefault("unlock_notified", False)
             if was_initialized:
-                telegram_send(token, chat_id, build_message("new", campaign, quest))
-                record["new_notified"] = True
-                sent_count += 1
+                if try_send(
+                    token, chat_id, build_message("new", campaign, quest),
+                    notification_errors, f"{campaign['name']} / {quest['name']} (new)",
+                ):
+                    record["new_notified"] = True
+                    sent_count += 1
             else:
                 # First scan quietly establishes the baseline.
                 record["new_notified"] = True
         elif not record.get("new_notified", False):
-            telegram_send(token, chat_id, build_message("new", campaign, quest))
-            record["new_notified"] = True
-            sent_count += 1
+            if try_send(
+                token, chat_id, build_message("new", campaign, quest),
+                notification_errors, f"{campaign['name']} / {quest['name']} (new)",
+            ):
+                record["new_notified"] = True
+                sent_count += 1
 
         # Timed locks get one warning during the 11-minute window.
         unlock_at = timer_unlock_at(quest, now) if quest["locked"] else None
@@ -282,24 +298,24 @@ def process_campaign(campaign, current_quests, campaign_state, token, chat_id, n
             and now >= unlock_at - timedelta(minutes=REMINDER_MINUTES)
             and now < unlock_at
         ):
-            telegram_send(
-                token, chat_id,
-                build_message("reminder", campaign, quest, unlock_at),
-            )
-            record["timer_reminded"] = True
-            sent_count += 1
+            if try_send(
+                token, chat_id, build_message("reminder", campaign, quest, unlock_at),
+                notification_errors, f"{campaign['name']} / {quest['name']} (timer reminder)",
+            ):
+                record["timer_reminded"] = True
+                sent_count += 1
 
         # A timed quest already reminded must not send a second alert on opening.
         if previous and was_locked and not quest["locked"] and not record.get("unlock_notified", False):
             if record.get("timer_reminded", False):
                 record["unlock_notified"] = True
             else:
-                telegram_send(
-                    token, chat_id,
-                    build_message("unlocked", campaign, quest),
-                )
-                record["unlock_notified"] = True
-                sent_count += 1
+                if try_send(
+                    token, chat_id, build_message("unlocked", campaign, quest),
+                    notification_errors, f"{campaign['name']} / {quest['name']} (unlocked)",
+                ):
+                    record["unlock_notified"] = True
+                    sent_count += 1
 
         next_quests[quest_id] = record
 
@@ -322,6 +338,7 @@ def main():
     campaigns = [item for item in config.get("campaigns", []) if item.get("enabled", True)]
     now = datetime.now(timezone.utc)
     errors = []
+    notification_errors = []
     total_sent = 0
 
     with sync_playwright() as playwright:
@@ -333,7 +350,7 @@ def main():
                 campaign_state = state["campaigns"].setdefault(slug, {})
                 sent = process_campaign(
                     campaign, current_quests, campaign_state,
-                    telegram_token, chat_id, now,
+                    telegram_token, chat_id, now, notification_errors,
                 )
                 total_sent += sent
                 print(
@@ -348,10 +365,15 @@ def main():
     write_private_file(github_token, STATE_PATH, state, state_sha)
     print(f"Monitoring complete. Notifications sent: {total_sent}")
 
-    if errors:
-        print("Some campaigns failed:")
-        for error in errors:
-            print(f"- {error}")
+    if errors or notification_errors:
+        if errors:
+            print("Some campaigns failed:")
+            for error in errors:
+                print(f"- {error}")
+        if notification_errors:
+            print("Some notifications failed and will be retried:")
+            for error in notification_errors:
+                print(f"- {error}")
         sys.exit(1)
 
 
