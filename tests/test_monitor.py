@@ -1,0 +1,113 @@
+import unittest
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+
+from src.monitor import process_campaign, quest_link
+
+
+class MonitorRuleTests(unittest.TestCase):
+    def setUp(self):
+        self.now = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
+        self.campaign = {"id": "agent7", "name": "Agent7"}
+        self.quest = {
+            "id": "quest-123",
+            "name": "Example quest",
+            "description": "",
+            "category_id": "category-456",
+            "category_title": "General",
+            "locked": False,
+            "opened": True,
+            "conditions": [],
+            "condition_operator": "AND",
+            "rewards": [],
+            "recurrence": {},
+            "tasks": [],
+        }
+
+    def run_scan(self, quest, state):
+        sent = []
+
+        def fake_send(token, chat_id, message, errors, context):
+            sent.append((message, context))
+            return True
+
+        with patch("src.monitor.try_send", side_effect=fake_send):
+            process_campaign(
+                self.campaign, {"quest-123": quest}, state,
+                "token-not-used", "chat-not-used", self.now, [],
+            )
+        return sent
+
+    def test_first_scan_is_quiet_baseline(self):
+        state = {}
+        sent = self.run_scan(self.quest, state)
+        self.assertEqual(sent, [])
+        self.assertTrue(state["initialized"])
+        self.assertTrue(state["quests"]["quest-123"]["new_notified"])
+
+    def test_new_quest_sends_one_notification(self):
+        state = {"initialized": True, "quests": {}}
+        sent = self.run_scan(self.quest, state)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("New Zealy quest", sent[0][0])
+
+    def test_timer_lock_sends_one_reminder_in_eleven_minute_window(self):
+        quest = dict(self.quest)
+        quest.update({
+            "locked": True,
+            "conditions": [{
+                "type": "date",
+                "value": (self.now + timedelta(minutes=8)).isoformat(),
+                "fulfilled": False,
+            }],
+        })
+        state = {"initialized": True, "quests": {"quest-123": {
+            "locked": True, "new_notified": True,
+            "timer_reminded": False, "unlock_notified": False,
+        }}}
+        sent = self.run_scan(quest, state)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("Quest unlock reminder", sent[0][0])
+        self.assertTrue(state["quests"]["quest-123"]["timer_reminded"])
+
+        sent_again = self.run_scan(quest, state)
+        self.assertEqual(sent_again, [])
+
+    def test_prerequisite_unlock_sends_one_available_notification(self):
+        locked = dict(self.quest)
+        locked.update({
+            "locked": True,
+            "conditions": [{
+                "type": "quest",
+                "value": "prerequisite-id",
+                "fulfilled": False,
+            }],
+        })
+        state = {"initialized": True, "quests": {"quest-123": {
+            "locked": True, "new_notified": True,
+            "timer_reminded": False, "unlock_notified": False,
+        }}}
+        available = dict(self.quest)
+        sent = self.run_scan(available, state)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("Quest is now available", sent[0][0])
+        self.assertTrue(state["quests"]["quest-123"]["unlock_notified"])
+
+    def test_timed_quest_does_not_send_second_alert_when_opened(self):
+        state = {"initialized": True, "quests": {"quest-123": {
+            "locked": True, "new_notified": True,
+            "timer_reminded": True, "unlock_notified": False,
+        }}}
+        sent = self.run_scan(self.quest, state)
+        self.assertEqual(sent, [])
+        self.assertTrue(state["quests"]["quest-123"]["unlock_notified"])
+
+    def test_exact_quest_link_contains_category_and_quest_ids(self):
+        self.assertEqual(
+            quest_link("agent7", self.quest),
+            "https://zealy.io/cw/agent7/questboard/category-456/quest-123",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
