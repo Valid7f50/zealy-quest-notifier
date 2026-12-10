@@ -80,6 +80,9 @@ def main():
                     item["top_level_keys"] = list(data.keys())[:30] if isinstance(data, dict) else []
                     item["quest_candidates"] = candidates[:30]
                     item["candidate_count_sampled"] = len(candidates)
+                    # Preserve full questboard payloads for building reliable ID-based detection.
+                    if re.search(r"/questboard/v2|/quests(?:/|\?)", response.url, re.IGNORECASE):
+                        item["response_data"] = data
                 except Exception as exc:
                     item["parse_error"] = str(exc)[:160]
                 e["json_responses"].append(item)
