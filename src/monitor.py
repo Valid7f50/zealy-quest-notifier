@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import html
 import json
@@ -8,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 import requests
-from playwright.sync_api import sync_playwright
+from playwright.async_api import async_playwright
 
 DATA_REPO = "Valid7f50/zealy-notifier-data"
 CAMPAIGNS_PATH = "campaigns.json"
@@ -55,55 +56,66 @@ def write_private_file(token, path, value, sha):
     response.raise_for_status()
 
 
-def fetch_questboard(playwright, campaign):
+async def fetch_questboard(browser, campaign, semaphore):
+    """Fetch one complete questboard using a shared browser and bounded concurrency."""
     slug = campaign["id"]
-    browser = playwright.chromium.launch(headless=True)
-    page = browser.new_page()
-    captured = []
+    expected = f"/communities/{slug}/questboard/v2"
 
-    def on_response(response):
-        url = response.url
-        expected = f"/communities/{slug}/questboard/v2"
-        if expected not in url or "api-v1.zealy.io" not in url:
-            return
-        if response.status != 200:
-            return
-        try:
-            payload = response.json()
-            if isinstance(payload, list):
-                captured.append((("filters=" in url), payload, url))
-        except Exception:
-            pass
-
-    page.on("response", on_response)
-    try:
-        response = page.goto(campaign["url"], wait_until="domcontentloaded", timeout=60000)
-        if response is None or response.status >= 400:
-            raise RuntimeError(f"Questboard page returned HTTP {response.status if response else 'no response'}")
-        page.wait_for_timeout(5000)
-    finally:
-        page.close()
-        browser.close()
-
-    if not captured:
-        raise RuntimeError(f"No successful questboard/v2 response captured for {slug}")
-
-    # Prefer the response explicitly requesting all relevant quest states.
-    captured.sort(key=lambda item: item[0], reverse=True)
-    categories = captured[0][1]
-    if not categories:
-        raise RuntimeError(f"Questboard response for {slug} contained no categories")
-
-    actual_count = sum(len(category.get("quests", [])) for category in categories)
-    expected_count = sum(
-        int(category.get("totalQuestCount", len(category.get("quests", []))))
-        for category in categories
-    )
-    if actual_count != expected_count:
-        raise RuntimeError(
-            f"Incomplete questboard for {slug}: received {actual_count} of {expected_count} quests"
+    def is_questboard_response(response):
+        return (
+            expected in response.url
+            and "api-v1.zealy.io" in response.url
+            and response.status == 200
         )
-    return categories
+
+    async with semaphore:
+        page = await browser.new_page()
+        try:
+            # Wait for the actual Zealy API response rather than sleeping for a
+            # fixed five seconds after every page navigation.
+            async with page.expect_response(is_questboard_response, timeout=30000) as response_info:
+                response = await page.goto(
+                    campaign["url"],
+                    wait_until="domcontentloaded",
+                    timeout=60000,
+                )
+                if response is None or response.status >= 400:
+                    raise RuntimeError(
+                        f"Questboard page returned HTTP {response.status if response else 'no response'}"
+                    )
+
+            api_response = await response_info.value
+            categories = await api_response.json()
+            if not isinstance(categories, list) or not categories:
+                raise RuntimeError(f"Questboard response for {slug} contained no categories")
+
+            actual_count = sum(len(category.get("quests", [])) for category in categories)
+            expected_count = sum(
+                int(category.get("totalQuestCount", len(category.get("quests", []))))
+                for category in categories
+            )
+            if actual_count != expected_count:
+                raise RuntimeError(
+                    f"Incomplete questboard for {slug}: received {actual_count} of {expected_count} quests"
+                )
+            return categories
+        finally:
+            await page.close()
+
+
+async def fetch_all_questboards(campaigns):
+    """Fetch projects concurrently while sharing one Chromium browser."""
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch(headless=True)
+        semaphore = asyncio.Semaphore(4)
+        try:
+            results = await asyncio.gather(
+                *(fetch_questboard(browser, campaign, semaphore) for campaign in campaigns),
+                return_exceptions=True,
+            )
+        finally:
+            await browser.close()
+    return results
 
 
 def flatten_quests(categories):
@@ -359,36 +371,40 @@ def main():
     notification_errors = []
     total_sent = 0
 
-    with sync_playwright() as playwright:
-        for campaign in campaigns:
-            slug = campaign["id"]
-            try:
-                categories = fetch_questboard(playwright, campaign)
-                current_quests = flatten_quests(categories)
-                campaign_state = state["campaigns"].setdefault(slug, {})
-                sent = process_campaign(
-                    campaign, current_quests, campaign_state,
-                    telegram_token, chat_id, now, notification_errors,
-                )
-                total_sent += sent
+    # Fetch all questboards concurrently, then process their results in config
+    # order so state updates and Telegram notifications remain deterministic.
+    fetch_results = asyncio.run(fetch_all_questboards(campaigns))
+    for campaign, fetch_result in zip(campaigns, fetch_results):
+        slug = campaign["id"]
+        try:
+            if isinstance(fetch_result, Exception):
+                raise fetch_result
+            categories = fetch_result
+            current_quests = flatten_quests(categories)
+            campaign_state = state["campaigns"].setdefault(slug, {})
+            sent = process_campaign(
+                campaign, current_quests, campaign_state,
+                telegram_token, chat_id, now, notification_errors,
+            )
+            total_sent += sent
 
-                # Announce a newly added project only after its first successful scan.
-                if slug not in tracked_projects:
-                    if try_send(
-                        telegram_token, chat_id, build_project_added_message(campaign),
-                        notification_errors, f"{campaign['name']} (project added)",
-                    ):
-                        tracked_projects.add(slug)
-                        state["monitored_projects"] = sorted(tracked_projects)
-                        total_sent += 1
+            # Announce a newly added project only after its first successful scan.
+            if slug not in tracked_projects:
+                if try_send(
+                    telegram_token, chat_id, build_project_added_message(campaign),
+                    notification_errors, f"{campaign['name']} (project added)",
+                ):
+                    tracked_projects.add(slug)
+                    state["monitored_projects"] = sorted(tracked_projects)
+                    total_sent += 1
 
-                print(
-                    f"Monitored {campaign['name']}: {len(current_quests)} quests, "
-                    f"{sent} notifications sent"
-                )
-            except Exception as exc:
-                errors.append(f"{campaign.get('name', slug)}: {exc}")
-                print(f"ERROR monitoring {slug}: {exc}")
+            print(
+                f"Monitored {campaign['name']}: {len(current_quests)} quests, "
+                f"{sent} notifications sent"
+            )
+        except Exception as exc:
+            errors.append(f"{campaign.get('name', slug)}: {exc}")
+            print(f"ERROR monitoring {slug}: {exc}")
 
     # Save successful campaign progress even if another campaign failed.
     write_private_file(github_token, STATE_PATH, state, state_sha)
