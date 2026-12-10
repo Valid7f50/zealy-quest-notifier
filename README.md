@@ -1,44 +1,50 @@
-# Zealy Quest Notifier
+# Zealy Quest Notifier V2
 
-A Python-based Zealy campaign monitor that runs on GitHub Actions and sends Telegram notifications when new quests are detected.
+A Python-based Zealy campaign monitor that runs on GitHub Actions and sends Telegram notifications for new quests, unlocks, and timed openings.
 
-## Architecture
+## Repositories
 
-This project uses two repositories:
+- **Public application repository:** source code and GitHub Actions workflows.
+- **Private data repository:** campaign configuration and notification state.
 
-- **Public application repository:** source code and GitHub Actions workflow.
-- **Private data repository:** campaign configuration and quest-tracking state.
+The application reads the private repository using a fine-grained GitHub token stored in Actions Secrets.
 
-The workflow will access the private data repository using a narrowly scoped GitHub token stored as a secret in the public repository.
+## Notification rules
 
-## Planned features
+- A newly created quest gets one notification with its direct quest link.
+- A quest locked by a date condition gets one reminder 11 minutes before its scheduled opening.
+- A quest locked by a prerequisite, level, or role gets a notification when it becomes available.
+- If a timed quest has already received its 11-minute reminder, its later unlock does not generate a second notification.
+- The first successful scan establishes a quiet baseline so existing quests do not flood the Telegram group.
 
-- Monitor multiple Zealy campaign questboards.
-- Detect newly published quests.
-- Prefer stable quest identifiers for duplicate prevention.
-- Send notifications to Telegram.
-- Persist tracking state between workflow runs.
-- Support scheduled and manual runs.
+## Monitoring
+
+The monitor checks enabled campaigns every five minutes using the public Zealy questboard response. It uses stable quest IDs to track changes and prevent duplicate notifications.
+
+GitHub scheduled workflows can be delayed by platform load. The 11-minute reminder window is designed to give the five-minute polling schedule more than one opportunity to detect an upcoming opening, but delivery cannot be guaranteed to the exact minute.
 
 ## Required Actions secrets
 
-Configure these under **Settings → Secrets and variables → Actions** in the public application repository:
+Configure these under **Settings → Secrets and variables → Actions** in this public repository:
 
 | Secret | Purpose |
 |---|---|
 | `BOT_TOKEN` | Telegram bot token |
 | `CHAT_ID` | Telegram destination chat ID |
-| `DATA_REPO_TOKEN` | Fine-grained GitHub token with access only to the private data repository, including Contents read/write |
+| `DATA_REPO_TOKEN` | Fine-grained GitHub token with Contents read/write access only to the private data repository |
 
 Never commit these values or print them in workflow logs.
 
-## Cost and scheduling
+## Workflows
 
-The project is designed for standard GitHub-hosted Ubuntu runners and free Telegram bot messaging. No paid hosting or larger runners are required. Scheduled GitHub Actions runs can be delayed during platform load, so the schedule is not a real-time guarantee.
+- **Zealy Diagnostics:** manually inspects the public questboard responses.
+- **Zealy Quest Monitor:** runs every five minutes and can also be started manually.
 
-## Security notes
+Both workflows use Ubuntu 24.04 GitHub-hosted runners.
 
-- Keep campaign configuration and tracking history in the private data repository.
-- Keep credentials in GitHub Actions Secrets.
-- Grant the workflow only the permissions it needs.
-- Do not add pull-request workflows that expose secrets to untrusted contributions.
+## Security
+
+- Campaign configuration and notification history stay in the private data repository.
+- Credentials stay in GitHub Actions Secrets.
+- The workflow requests only read access to its own public repository.
+- The private data token is scoped to the private data repository.
