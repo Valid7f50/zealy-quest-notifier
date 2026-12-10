@@ -31,9 +31,17 @@ def walk_for_quest_candidates(value, found):
         has_title = any(k in keys for k in ("title", "name"))
         if has_id and has_title:
             found.append({
-                "keys": sorted(str(k) for k in value.keys())[:40],
+                "keys": sorted(str(k) for k in value.keys())[:80],
                 "id": value.get("id") or value.get("_id") or value.get("questId") or value.get("quest_id"),
                 "title": value.get("title") or value.get("name"),
+                "relevant_fields": {
+                    str(k): v for k, v in value.items()
+                    if re.search(
+                        r"date|time|lock|condition|url|slug|status|availability|schedule|unlock|require|prereq",
+                        str(k),
+                        re.IGNORECASE,
+                    )
+                },
             })
         for child in value.values():
             walk_for_quest_candidates(child, found)
