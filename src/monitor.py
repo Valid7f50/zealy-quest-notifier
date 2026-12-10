@@ -1,0 +1,355 @@
+import base64
+import html
+import json
+import os
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlparse
+
+import requests
+from playwright.sync_api import sync_playwright
+
+DATA_REPO = "Valid7f50/zealy-notifier-data"
+CAMPAIGNS_PATH = "campaigns.json"
+STATE_PATH = "state.json"
+GITHUB_API = "https://api.github.com"
+TELEGRAM_API = "https://api.telegram.org"
+REMINDER_MINUTES = 11
+QUESTBOARD_FILTERS = "filters=locked&filters=available&filters=inCooldown&filters=inReview"
+
+
+def github_headers(token):
+    return {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+
+
+def read_private_file(token, path):
+    response = requests.get(
+        f"{GITHUB_API}/repos/{DATA_REPO}/contents/{path}",
+        headers=github_headers(token),
+        timeout=30,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    raw = base64.b64decode(payload["content"]).decode("utf-8")
+    return json.loads(raw), payload["sha"]
+
+
+def write_private_file(token, path, value, sha):
+    content = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
+    encoded = base64.b64encode(content.encode("utf-8")).decode("ascii")
+    response = requests.put(
+        f"{GITHUB_API}/repos/{DATA_REPO}/contents/{path}",
+        headers=github_headers(token),
+        json={
+            "message": "Update Zealy quest notification state",
+            "content": encoded,
+            "sha": sha,
+        },
+        timeout=30,
+    )
+    response.raise_for_status()
+
+
+def fetch_questboard(playwright, campaign):
+    slug = campaign["id"]
+    browser = playwright.chromium.launch(headless=True)
+    page = browser.new_page()
+    captured = []
+
+    def on_response(response):
+        url = response.url
+        expected = f"/communities/{slug}/questboard/v2"
+        if expected not in url or "api-v1.zealy.io" not in url:
+            return
+        if response.status != 200:
+            return
+        try:
+            payload = response.json()
+            if isinstance(payload, list):
+                captured.append((("filters=" in url), payload, url))
+        except Exception:
+            pass
+
+    page.on("response", on_response)
+    try:
+        response = page.goto(campaign["url"], wait_until="domcontentloaded", timeout=60000)
+        if response is None or response.status >= 400:
+            raise RuntimeError(f"Questboard page returned HTTP {response.status if response else 'no response'}")
+        page.wait_for_timeout(5000)
+    finally:
+        page.close()
+        browser.close()
+
+    if not captured:
+        raise RuntimeError(f"No successful questboard/v2 response captured for {slug}")
+
+    # Prefer the response explicitly requesting all relevant quest states.
+    captured.sort(key=lambda item: item[0], reverse=True)
+    categories = captured[0][1]
+    if not categories:
+        raise RuntimeError(f"Questboard response for {slug} contained no categories")
+
+    actual_count = sum(len(category.get("quests", [])) for category in categories)
+    expected_count = sum(
+        int(category.get("totalQuestCount", len(category.get("quests", []))))
+        for category in categories
+    )
+    if actual_count != expected_count:
+        raise RuntimeError(
+            f"Incomplete questboard for {slug}: received {actual_count} of {expected_count} quests"
+        )
+    return categories
+
+
+def flatten_quests(categories):
+    quests = {}
+    for category in categories:
+        category_id = category.get("id")
+        category_title = category.get("title", "Uncategorized")
+        for quest in category.get("quests", []):
+            quest_id = quest.get("id")
+            if not quest_id or not category_id:
+                continue
+            quests[quest_id] = {
+                "id": quest_id,
+                "name": quest.get("name", "Untitled quest"),
+                "description": quest.get("description") or "",
+                "category_id": category_id,
+                "category_title": category_title,
+                "locked": bool(quest.get("locked", False)),
+                "opened": bool(quest.get("opened", True)),
+                "conditions": quest.get("conditions") or [],
+                "condition_operator": str(quest.get("conditionOperator", "AND")).upper(),
+                "rewards": quest.get("rewards") or [],
+                "recurrence": quest.get("recurrence") or {},
+                "tasks": quest.get("tasks") or [],
+            }
+    return quests
+
+
+def parse_datetime(value):
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+    except ValueError:
+        return None
+
+
+def timer_unlock_at(quest, now):
+    """Return the relevant future date condition only when it can unlock the quest."""
+    conditions = quest["conditions"]
+    date_conditions = [
+        condition for condition in conditions
+        if condition.get("type") == "date" and not condition.get("fulfilled", False)
+    ]
+    if not date_conditions:
+        return None
+
+    future_dates = []
+    for condition in date_conditions:
+        unlock_at = parse_datetime(condition.get("value"))
+        if unlock_at and unlock_at > now:
+            future_dates.append(unlock_at)
+    if not future_dates:
+        return None
+
+    non_date = [condition for condition in conditions if condition.get("type") != "date"]
+    operator = quest["condition_operator"]
+
+    if operator == "AND":
+        if any(not condition.get("fulfilled", False) for condition in non_date):
+            return None
+        return max(future_dates)
+
+    # With OR, a future date condition is itself a valid route to unlocking.
+    if operator == "OR":
+        return min(future_dates)
+
+    return None
+
+
+def reward_label(quest):
+    values = []
+    for reward in quest.get("rewards", []):
+        if reward.get("type") == "xp":
+            values.append(f'{reward.get("value", 0)} XP')
+    return ", ".join(values)
+
+
+def quest_link(slug, quest):
+    return (
+        f"https://zealy.io/cw/{slug}/questboard/"
+        f"{quest['category_id']}/{quest['id']}"
+    )
+
+
+def telegram_send(token, chat_id, text):
+    response = requests.post(
+        f"{TELEGRAM_API}/bot{token}/sendMessage",
+        json={
+            "chat_id": chat_id,
+            "text": text,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        },
+        timeout=30,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if not payload.get("ok"):
+        raise RuntimeError(f"Telegram rejected a message: {payload.get('description', 'unknown error')}")
+    return True
+
+
+def build_message(kind, campaign, quest, unlock_at=None):
+    name = html.escape(quest["name"])
+    community = html.escape(campaign["name"])
+    category = html.escape(quest["category_title"])
+    link = html.escape(quest_link(campaign["id"], quest), quote=True)
+    reward = reward_label(quest)
+    reward_line = f"\n<b>Reward:</b> {html.escape(reward)}" if reward else ""
+
+    if kind == "new":
+        heading = "🆕 <b>New Zealy quest</b>"
+    elif kind == "reminder":
+        local_time = unlock_at.astimezone(timezone(timedelta(hours=1)))
+        heading = "⏰ <b>Quest unlock reminder</b>"
+        reward_line += (
+            f"\n<b>Unlocks:</b> {local_time.strftime('%d %b %Y, %I:%M %p')} WAT"
+            f"\n<b>Reminder:</b> 11 minutes before opening"
+        )
+    else:
+        heading = "🔓 <b>Quest is now available</b>"
+
+    return (
+        f"{heading}\n"
+        f"<b>Community:</b> {community}\n"
+        f"<b>Quest:</b> {name}\n"
+        f"<b>Category:</b> {category}"
+        f"{reward_line}\n"
+        f'<a href="{link}">Open exact quest</a>'
+    )
+
+
+def process_campaign(campaign, current_quests, campaign_state, token, chat_id, now):
+    was_initialized = campaign_state.get("initialized", False)
+    old_quests = campaign_state.get("quests", {})
+    next_quests = {}
+    sent_count = 0
+
+    for quest_id, quest in current_quests.items():
+        previous = old_quests.get(quest_id)
+        record = dict(previous or {})
+        was_locked = previous.get("locked", quest["locked"]) if previous else quest["locked"]
+        record.update({
+            "name": quest["name"],
+            "category_id": quest["category_id"],
+            "locked": quest["locked"],
+            "opened": quest["opened"],
+        })
+
+        # The first successful scan is a quiet baseline, not a mass announcement.
+        if previous is None:
+            record.setdefault("new_notified", not was_initialized)
+            record.setdefault("timer_reminded", False)
+            record.setdefault("unlock_notified", False)
+        elif not record.get("new_notified", False):
+            telegram_send(
+                token, chat_id,
+                build_message("new", campaign, quest),
+            )
+            record["new_notified"] = True
+            sent_count += 1
+
+        # Timed locks get one warning during the 11-minute window.
+        unlock_at = timer_unlock_at(quest, now) if quest["locked"] else None
+        if (
+            unlock_at
+            and not record.get("timer_reminded", False)
+            and now >= unlock_at - timedelta(minutes=REMINDER_MINUTES)
+            and now < unlock_at
+        ):
+            telegram_send(
+                token, chat_id,
+                build_message("reminder", campaign, quest, unlock_at),
+            )
+            record["timer_reminded"] = True
+            sent_count += 1
+
+        # A timed quest already reminded must not send a second alert on opening.
+        if previous and was_locked and not quest["locked"] and not record.get("unlock_notified", False):
+            if record.get("timer_reminded", False):
+                record["unlock_notified"] = True
+            else:
+                telegram_send(
+                    token, chat_id,
+                    build_message("unlocked", campaign, quest),
+                )
+                record["unlock_notified"] = True
+                sent_count += 1
+
+        next_quests[quest_id] = record
+
+    campaign_state["initialized"] = True
+    campaign_state["quests"] = next_quests
+    campaign_state["last_successful_scan"] = now.isoformat()
+    return sent_count
+
+
+def main():
+    github_token = os.environ["DATA_REPO_TOKEN"]
+    telegram_token = os.environ["BOT_TOKEN"]
+    chat_id = os.environ["CHAT_ID"]
+
+    config, _ = read_private_file(github_token, CAMPAIGNS_PATH)
+    state, state_sha = read_private_file(github_token, STATE_PATH)
+    state.setdefault("schema_version", 2)
+    state.setdefault("campaigns", {})
+
+    campaigns = [item for item in config.get("campaigns", []) if item.get("enabled", True)]
+    now = datetime.now(timezone.utc)
+    errors = []
+    total_sent = 0
+
+    with sync_playwright() as playwright:
+        for campaign in campaigns:
+            slug = campaign["id"]
+            try:
+                categories = fetch_questboard(playwright, campaign)
+                current_quests = flatten_quests(categories)
+                campaign_state = state["campaigns"].setdefault(slug, {})
+                sent = process_campaign(
+                    campaign, current_quests, campaign_state,
+                    telegram_token, chat_id, now,
+                )
+                total_sent += sent
+                print(
+                    f"Monitored {campaign['name']}: {len(current_quests)} quests, "
+                    f"{sent} notifications sent"
+                )
+            except Exception as exc:
+                errors.append(f"{campaign.get('name', slug)}: {exc}")
+                print(f"ERROR monitoring {slug}: {exc}")
+
+    # Save successful campaign progress even if another campaign failed.
+    write_private_file(github_token, STATE_PATH, state, state_sha)
+    print(f"Monitoring complete. Notifications sent: {total_sent}")
+
+    if errors:
+        print("Some campaigns failed:")
+        for error in errors:
+            print(f"- {error}")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
