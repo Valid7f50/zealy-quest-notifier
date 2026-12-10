@@ -250,6 +250,16 @@ def build_message(kind, campaign, quest, unlock_at=None):
     )
 
 
+def build_project_added_message(campaign):
+    name = html.escape(campaign["name"])
+    link = html.escape(campaign["url"], quote=True)
+    return (
+        "🆕 <b>New project added to monitoring</b>\n"
+        f"<b>Project:</b> {name}\n"
+        f'<a href="{link}">Open questboard</a>'
+    )
+
+
 def process_campaign(campaign, current_quests, campaign_state, token, chat_id, now, notification_errors):
     was_initialized = campaign_state.get("initialized", False)
     old_quests = campaign_state.get("quests", {})
@@ -336,6 +346,11 @@ def main():
     state.setdefault("campaigns", {})
 
     campaigns = [item for item in config.get("campaigns", []) if item.get("enabled", True)]
+    # Migrate existing monitored projects quietly. Only projects added after this
+    # baseline receive a project-added announcement.
+    if "monitored_projects" not in state:
+        state["monitored_projects"] = list(state["campaigns"].keys())
+    tracked_projects = set(state["monitored_projects"])
     now = datetime.now(timezone.utc)
     errors = []
     notification_errors = []
@@ -353,6 +368,17 @@ def main():
                     telegram_token, chat_id, now, notification_errors,
                 )
                 total_sent += sent
+
+                # Announce a newly added project only after its first successful scan.
+                if slug not in tracked_projects:
+                    if try_send(
+                        telegram_token, chat_id, build_project_added_message(campaign),
+                        notification_errors, f"{campaign['name']} (project added)",
+                    ):
+                        tracked_projects.add(slug)
+                        state["monitored_projects"] = sorted(tracked_projects)
+                        total_sent += 1
+
                 print(
                     f"Monitored {campaign['name']}: {len(current_quests)} quests, "
                     f"{sent} notifications sent"
