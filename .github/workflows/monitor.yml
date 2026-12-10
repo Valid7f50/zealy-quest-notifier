@@ -32,6 +32,9 @@ jobs:
           pip install -r requirements.txt
           python -m playwright install --with-deps chromium
 
+      - name: Validate Python syntax
+        run: python -m py_compile src/monitor.py
+
       - name: Monitor Zealy campaigns
         env:
           DATA_REPO_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
