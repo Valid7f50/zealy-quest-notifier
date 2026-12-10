@@ -49,7 +49,8 @@ class MonitorRuleTests(unittest.TestCase):
         state = {"initialized": True, "quests": {}}
         sent = self.run_scan(self.quest, state)
         self.assertEqual(len(sent), 1)
-        self.assertIn("New Zealy quest", sent[0][0])
+        self.assertTrue(sent[0][0].startswith("🆕 <b>Agent7 | New quest</b>"))
+        self.assertIn("<b>Quest:</b> Example quest", sent[0][0])
 
     def test_timer_lock_sends_one_reminder_in_eleven_minute_window(self):
         quest = dict(self.quest)
