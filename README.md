@@ -19,7 +19,7 @@ The application reads the private repository using a fine-grained GitHub token s
 
 ## Monitoring
 
-The monitor checks enabled campaigns every five minutes using the public Zealy questboard response. It uses stable quest IDs to track changes and prevent duplicate notifications.
+The monitor checks enabled campaigns when the external cron-job.org schedule dispatches the GitHub Actions workflow (configured for every minute). It uses stable quest IDs to track changes and prevent duplicate notifications. GitHub Actions queueing and runner availability can affect the exact interval.
 
 GitHub scheduled workflows can be delayed by platform load. The 11-minute reminder window is designed to give the five-minute polling schedule more than one opportunity to detect an upcoming opening, but delivery cannot be guaranteed to the exact minute.
 
@@ -38,7 +38,7 @@ Never commit these values or print them in workflow logs.
 ## Workflows
 
 - **Zealy Diagnostics:** manually inspects the public questboard responses.
-- **Zealy Quest Monitor:** runs every five minutes and can also be started manually.
+- **Zealy Quest Monitor:** triggered automatically by cron-job.org through `workflow_dispatch` and can also be started manually. The workflow has no separate GitHub cron schedule.
 
 Both workflows use Ubuntu 24.04 GitHub-hosted runners.
 
