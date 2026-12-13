@@ -1,0 +1,26 @@
+name: Test Reminder Wording
+
+on:
+  push:
+    branches:
+      - fix/soon-unlock-notification-wording
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Validate Python syntax
+        run: python -m py_compile src/monitor.py
+      - name: Test notification rules
+        run: python -m unittest discover -s tests -v
