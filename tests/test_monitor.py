@@ -2,7 +2,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
-from src.monitor import build_project_added_message, process_campaign, quest_link
+from src.monitor import build_message, build_project_added_message, process_campaign, quest_link
 
 
 class MonitorRuleTests(unittest.TestCase):
@@ -68,7 +68,10 @@ class MonitorRuleTests(unittest.TestCase):
         }}}
         sent = self.run_scan(quest, state)
         self.assertEqual(len(sent), 1)
-        self.assertIn("Quest unlock reminder", sent[0][0])
+        self.assertIn("Agent7 | Task unlocking soon", sent[0][0])
+        self.assertIn("Unlocks in less than 10 minutes", sent[0][0])
+        self.assertNotIn("<b>Unlocks:</b>", sent[0][0])
+        self.assertNotIn("11 minutes before opening", sent[0][0])
         self.assertTrue(state["quests"]["quest-123"]["timer_reminded"])
 
         sent_again = self.run_scan(quest, state)
