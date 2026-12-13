@@ -1,0 +1,66 @@
+name: Telegram Group Announcement
+
+on:
+  workflow_dispatch:
+    inputs:
+      message:
+        description: "Announcement text to send to the Telegram group"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  announce:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Send announcement to Telegram
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+          ANNOUNCEMENT: ${{ inputs.message }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+
+          token = os.environ["BOT_TOKEN"]
+          chat_id = os.environ["CHAT_ID"]
+          message = os.environ["ANNOUNCEMENT"]
+
+          if not token or not chat_id:
+              raise SystemExit("Telegram bot credentials are not configured.")
+          if not message.strip():
+              raise SystemExit("Announcement cannot be empty.")
+          if len(message) > 4096:
+              raise SystemExit("Telegram announcements must be 4096 characters or fewer.")
+
+          payload = json.dumps({
+              "chat_id": chat_id,
+              "text": message,
+              "disable_web_page_preview": True
+          }).encode("utf-8")
+
+          request = urllib.request.Request(
+              f"https://api.telegram.org/bot{token}/sendMessage",
+              data=payload,
+              headers={"Content-Type": "application/json"},
+              method="POST"
+          )
+
+          try:
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  result = json.loads(response.read().decode("utf-8"))
+          except urllib.error.HTTPError as error:
+              details = error.read().decode("utf-8", errors="replace")
+              raise SystemExit(f"Telegram API request failed: {details}")
+
+          if not result.get("ok"):
+              raise SystemExit(f"Telegram rejected the announcement: {result.get('description', 'unknown error')}")
+
+          print("Announcement sent successfully to the configured Telegram group.")
+          PY
