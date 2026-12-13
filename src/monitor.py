@@ -245,13 +245,11 @@ def build_message(kind, campaign, quest, unlock_at=None):
         heading = f"🆕 <b>{community} | New quest</b>"
         community_line = ""
     elif kind == "reminder":
-        local_time = unlock_at.astimezone(timezone(timedelta(hours=1)))
-        heading = "⏰ <b>Quest unlock reminder</b>"
-        community_line = f"\n<b>Community:</b> {community}"
-        reward_line += (
-            f"\n<b>Unlocks:</b> {local_time.strftime('%d %b %Y, %I:%M %p')} WAT"
-            f"\n<b>Reminder:</b> 11 minutes before opening"
-        )
+        # Keep the existing 11-minute detection window, but avoid presenting
+        # Zealy's estimated unlock timestamp as an exact countdown.
+        heading = f"⏳ <b>{community} | Task unlocking soon</b>"
+        community_line = ""
+        reward_line += "\n<b>Expected:</b> Unlocks in less than 10 minutes"
     else:
         heading = "🔓 <b>Quest is now available</b>"
         community_line = f"\n<b>Community:</b> {community}"
