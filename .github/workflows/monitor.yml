@@ -1,9 +1,6 @@
 name: Zealy Quest Monitor
 
 on:
-  push:
-    branches:
-      - optimization/reliable-fast-runs
   workflow_dispatch:
 
 permissions:
