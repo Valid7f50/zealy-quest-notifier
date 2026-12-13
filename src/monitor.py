@@ -249,7 +249,7 @@ def build_message(kind, campaign, quest, unlock_at=None):
         # Zealy's estimated unlock timestamp as an exact countdown.
         heading = f"⏳ <b>{community} | Task unlocking soon</b>"
         community_line = ""
-        reward_line += "\n<b>Expected:</b> Unlocks in less than 10 minutes"
+        reward_line += "\n<b>Expected:</b> Unlocking soon"
     else:
         heading = "🔓 <b>Quest is now available</b>"
         community_line = f"\n<b>Community:</b> {community}"
