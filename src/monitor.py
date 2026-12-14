@@ -345,6 +345,14 @@ def process_campaign(campaign, current_quests, campaign_state, token, chat_id, n
     return sent_count
 
 
+def state_signature(state):
+    """Compare meaningful state changes without treating scan timestamps as changes."""
+    snapshot = json.loads(json.dumps(state))
+    for campaign_state in snapshot.get("campaigns", {}).values():
+        campaign_state.pop("last_successful_scan", None)
+    return json.dumps(snapshot, sort_keys=True)
+
+
 async def run_monitor_session(campaigns, state, state_sha, github_token, telegram_token, chat_id):
     """Keep one browser open and repeat full scans during this workflow session."""
     session_errors = []
@@ -360,6 +368,7 @@ async def run_monitor_session(campaigns, state, state_sha, github_token, telegra
         try:
             while True:
                 cycle_started = time.monotonic()
+                state_before_scan = state_signature(state)
                 now = datetime.now(timezone.utc)
                 cycle_errors = []
                 notification_errors = []
@@ -398,9 +407,10 @@ async def run_monitor_session(campaigns, state, state_sha, github_token, telegra
                         cycle_errors.append(f"{campaign.get('name', slug)}: {exc}")
                         print(f"ERROR monitoring {slug}: {exc}")
 
-                # Save after every full scan so sent alerts are recorded before
-                # the next scan, reducing the chance of duplicate alerts on restart.
-                state_sha = write_private_file(github_token, STATE_PATH, state, state_sha)
+                # Save immediately when quest or notification state changes.
+                # This avoids creating a data-repo commit for every unchanged scan.
+                if state_signature(state) != state_before_scan:
+                    state_sha = write_private_file(github_token, STATE_PATH, state, state_sha)
                 cycle += 1
                 session_errors.extend(cycle_errors)
                 notification_errors_seen.extend(notification_errors)
@@ -423,6 +433,9 @@ async def run_monitor_session(campaigns, state, state_sha, github_token, telegra
                     await asyncio.sleep(min(sleep_for, remaining))
         finally:
             await browser.close()
+
+    # Persist the latest successful-scan timestamps once before exiting.
+    state_sha = write_private_file(github_token, STATE_PATH, state, state_sha)
 
     print(
         f"Monitoring session complete. Scans: {cycle}. "
