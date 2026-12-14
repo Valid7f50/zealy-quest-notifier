@@ -11,6 +11,7 @@ from src.monitor import (
     process_campaign,
     quest_link,
     state_signature,
+    write_private_file,
 )
 
 
@@ -66,6 +67,16 @@ class MonitorRuleTests(unittest.TestCase):
 
         state["campaigns"]["example"]["quests"]["quest-1"]["locked"] = False
         self.assertNotEqual(original, state_signature(state))
+
+    def test_state_write_returns_new_file_sha(self):
+        response = unittest.mock.Mock()
+        response.json.return_value = {"content": {"sha": "updated-blob-sha"}}
+        with patch("src.monitor.requests.put", return_value=response) as put:
+            result = write_private_file(
+                "token-not-used", "state.json", {"campaigns": {}}, "old-blob-sha"
+            )
+        self.assertEqual(result, "updated-blob-sha")
+        put.assert_called_once()
 
     def test_first_scan_is_quiet_baseline(self):
         state = {}
