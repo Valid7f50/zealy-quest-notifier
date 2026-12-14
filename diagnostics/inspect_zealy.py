@@ -51,7 +51,7 @@ def walk_for_quest_candidates(value, found):
 
 
 def main():
-    campaigns = [c for c in load_campaigns() if c.get("enabled", True)]
+    campaigns = load_campaigns()
     report = {
         "checked_at": datetime.now(timezone.utc).isoformat(),
         "campaigns": [],
