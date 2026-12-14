@@ -1,6 +1,6 @@
 import unittest
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from src.monitor import (
     SCAN_INTERVAL_SECONDS,
@@ -69,7 +69,7 @@ class MonitorRuleTests(unittest.TestCase):
         self.assertNotEqual(original, state_signature(state))
 
     def test_state_write_returns_new_file_sha(self):
-        response = unittest.mock.Mock()
+        response = Mock()
         response.json.return_value = {"content": {"sha": "updated-blob-sha"}}
         with patch("src.monitor.requests.put", return_value=response) as put:
             result = write_private_file(
