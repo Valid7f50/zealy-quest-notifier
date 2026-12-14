@@ -2,6 +2,12 @@ name: Zealy Quest Monitor
 
 on:
   workflow_dispatch:
+    inputs:
+      test_only:
+        description: "Run syntax checks and unit tests without scanning Zealy or sending Telegram notifications"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -44,6 +50,7 @@ jobs:
         run: python -m unittest discover -s tests -v
 
       - name: Monitor Zealy campaigns
+        if: ${{ !inputs.test_only }}
         env:
           DATA_REPO_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
