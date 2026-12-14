@@ -416,7 +416,7 @@ async def run_monitor_session(campaigns, state, state_sha, github_token, telegra
                 notification_errors_seen.extend(notification_errors)
 
                 print(
-                    f"Scan {cycle} saved. Notifications sent this session: {total_sent}. "
+                    f"Scan {cycle} complete. Notifications sent this session: {total_sent}. "
                     f"Next scan target: {SCAN_INTERVAL_SECONDS}s."
                 )
 
