@@ -86,8 +86,8 @@ async def fetch_questboard(browser, campaign, semaphore):
 
             api_response = await response_info.value
             categories = await api_response.json()
-            if not isinstance(categories, list) or not categories:
-                raise RuntimeError(f"Questboard response for {slug} contained no categories")
+            if not isinstance(categories, list):
+                raise RuntimeError(f"Questboard response for {slug} was not a category list")
 
             actual_count = sum(len(category.get("quests", [])) for category in categories)
             expected_count = sum(

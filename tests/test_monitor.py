@@ -2,7 +2,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
-from src.monitor import build_message, build_project_added_message, process_campaign, quest_link
+from src.monitor import build_message, build_project_added_message, flatten_quests, process_campaign, quest_link
 
 
 class MonitorRuleTests(unittest.TestCase):
@@ -44,6 +44,37 @@ class MonitorRuleTests(unittest.TestCase):
         self.assertEqual(sent, [])
         self.assertTrue(state["initialized"])
         self.assertTrue(state["quests"]["quest-123"]["new_notified"])
+
+
+    def test_empty_questboard_establishes_baseline_and_first_later_quest_alerts(self):
+        state = {}
+        empty_quests = flatten_quests([])
+        self.assertEqual(empty_quests, {})
+        sent = []
+
+        def fake_send(token, chat_id, message, errors, context):
+            sent.append((message, context))
+            return True
+
+        with patch("src.monitor.try_send", side_effect=fake_send):
+            process_campaign(
+                self.campaign, empty_quests, state,
+                "token-not-used", "chat-not-used", self.now, [],
+            )
+
+        self.assertTrue(state["initialized"])
+        self.assertEqual(state["quests"], {})
+        self.assertEqual(sent, [])
+
+        with patch("src.monitor.try_send", side_effect=fake_send):
+            process_campaign(
+                self.campaign, {"quest-123": self.quest}, state,
+                "token-not-used", "chat-not-used", self.now, [],
+            )
+
+        self.assertEqual(len(sent), 1)
+        self.assertIn("Agent7 | New quest", sent[0][0])
+        self.assertIn("Example quest", sent[0][0])
 
     def test_new_quest_sends_one_notification(self):
         state = {"initialized": True, "quests": {}}
