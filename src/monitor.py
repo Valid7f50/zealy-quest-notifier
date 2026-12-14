@@ -17,6 +17,8 @@ STATE_PATH = "state.json"
 GITHUB_API = "https://api.github.com"
 TELEGRAM_API = "https://api.telegram.org"
 REMINDER_MINUTES = 11
+SCAN_INTERVAL_SECONDS = 10
+SCAN_SESSION_SECONDS = 225
 QUESTBOARD_FILTERS = "filters=locked&filters=available&filters=inCooldown&filters=inReview"
 
 
@@ -54,6 +56,8 @@ def write_private_file(token, path, value, sha):
         timeout=30,
     )
     response.raise_for_status()
+    payload = response.json()
+    return payload["content"]["sha"]
 
 
 async def fetch_questboard(browser, campaign, semaphore):
@@ -103,19 +107,12 @@ async def fetch_questboard(browser, campaign, semaphore):
             await page.close()
 
 
-async def fetch_all_questboards(campaigns):
-    """Fetch projects concurrently while sharing one Chromium browser."""
-    async with async_playwright() as playwright:
-        browser = await playwright.chromium.launch(headless=True)
-        semaphore = asyncio.Semaphore(4)
-        try:
-            results = await asyncio.gather(
-                *(fetch_questboard(browser, campaign, semaphore) for campaign in campaigns),
-                return_exceptions=True,
-            )
-        finally:
-            await browser.close()
-    return results
+async def fetch_all_questboards(browser, campaigns, semaphore):
+    """Fetch every project concurrently using the session's shared browser."""
+    return await asyncio.gather(
+        *(fetch_questboard(browser, campaign, semaphore) for campaign in campaigns),
+        return_exceptions=True,
+    )
 
 
 def flatten_quests(categories):
@@ -348,6 +345,102 @@ def process_campaign(campaign, current_quests, campaign_state, token, chat_id, n
     return sent_count
 
 
+async def run_monitor_session(campaigns, state, state_sha, github_token, telegram_token, chat_id):
+    """Keep one browser open and repeat full scans during this workflow session."""
+    session_errors = []
+    notification_errors_seen = []
+    total_sent = 0
+    cycle = 0
+
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch(headless=True)
+        semaphore = asyncio.Semaphore(4)
+        session_deadline = time.monotonic() + SCAN_SESSION_SECONDS
+
+        try:
+            while True:
+                cycle_started = time.monotonic()
+                now = datetime.now(timezone.utc)
+                cycle_errors = []
+                notification_errors = []
+
+                fetch_results = await fetch_all_questboards(browser, campaigns, semaphore)
+
+                # Process projects in config order to keep notifications deterministic.
+                for campaign, fetch_result in zip(campaigns, fetch_results):
+                    slug = campaign["id"]
+                    try:
+                        if isinstance(fetch_result, Exception):
+                            raise fetch_result
+                        current_quests = flatten_quests(fetch_result)
+                        campaign_state = state["campaigns"].setdefault(slug, {})
+                        sent = process_campaign(
+                            campaign, current_quests, campaign_state,
+                            telegram_token, chat_id, now, notification_errors,
+                        )
+                        total_sent += sent
+
+                        tracked_projects = set(state.get("monitored_projects", []))
+                        if slug not in tracked_projects:
+                            if try_send(
+                                telegram_token, chat_id, build_project_added_message(campaign),
+                                notification_errors, f"{campaign['name']} (project added)",
+                            ):
+                                tracked_projects.add(slug)
+                                state["monitored_projects"] = sorted(tracked_projects)
+                                total_sent += 1
+
+                        print(
+                            f"Scan {cycle + 1}: monitored {campaign['name']}: "
+                            f"{len(current_quests)} quests, {sent} notifications sent"
+                        )
+                    except Exception as exc:
+                        cycle_errors.append(f"{campaign.get('name', slug)}: {exc}")
+                        print(f"ERROR monitoring {slug}: {exc}")
+
+                # Save after every full scan so sent alerts are recorded before
+                # the next scan, reducing the chance of duplicate alerts on restart.
+                state_sha = write_private_file(github_token, STATE_PATH, state, state_sha)
+                cycle += 1
+                session_errors.extend(cycle_errors)
+                notification_errors_seen.extend(notification_errors)
+
+                print(
+                    f"Scan {cycle} saved. Notifications sent this session: {total_sent}. "
+                    f"Next scan target: {SCAN_INTERVAL_SECONDS}s."
+                )
+
+                remaining = session_deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+
+                # Target 10 seconds between scan starts, not 10 seconds after
+                # the previous scan finishes. If a scan takes longer, continue
+                # immediately rather than adding another delay.
+                elapsed = time.monotonic() - cycle_started
+                sleep_for = max(0, SCAN_INTERVAL_SECONDS - elapsed)
+                if sleep_for > 0:
+                    await asyncio.sleep(min(sleep_for, remaining))
+        finally:
+            await browser.close()
+
+    print(
+        f"Monitoring session complete. Scans: {cycle}. "
+        f"Notifications sent: {total_sent}."
+    )
+
+    if session_errors or notification_errors_seen:
+        if session_errors:
+            print("Some campaign scans failed during this session:")
+            for error in session_errors:
+                print(f"- {error}")
+        if notification_errors_seen:
+            print("Some notifications failed and may be retried:")
+            for error in notification_errors_seen:
+                print(f"- {error}")
+        sys.exit(1)
+
+
 def main():
     github_token = os.environ["DATA_REPO_TOKEN"]
     telegram_token = os.environ["BOT_TOKEN"]
@@ -363,61 +456,12 @@ def main():
     # baseline receive a project-added announcement.
     if "monitored_projects" not in state:
         state["monitored_projects"] = list(state["campaigns"].keys())
-    tracked_projects = set(state["monitored_projects"])
-    now = datetime.now(timezone.utc)
-    errors = []
-    notification_errors = []
-    total_sent = 0
 
-    # Fetch all questboards concurrently, then process their results in config
-    # order so state updates and Telegram notifications remain deterministic.
-    fetch_results = asyncio.run(fetch_all_questboards(campaigns))
-    for campaign, fetch_result in zip(campaigns, fetch_results):
-        slug = campaign["id"]
-        try:
-            if isinstance(fetch_result, Exception):
-                raise fetch_result
-            categories = fetch_result
-            current_quests = flatten_quests(categories)
-            campaign_state = state["campaigns"].setdefault(slug, {})
-            sent = process_campaign(
-                campaign, current_quests, campaign_state,
-                telegram_token, chat_id, now, notification_errors,
-            )
-            total_sent += sent
-
-            # Announce a newly added project only after its first successful scan.
-            if slug not in tracked_projects:
-                if try_send(
-                    telegram_token, chat_id, build_project_added_message(campaign),
-                    notification_errors, f"{campaign['name']} (project added)",
-                ):
-                    tracked_projects.add(slug)
-                    state["monitored_projects"] = sorted(tracked_projects)
-                    total_sent += 1
-
-            print(
-                f"Monitored {campaign['name']}: {len(current_quests)} quests, "
-                f"{sent} notifications sent"
-            )
-        except Exception as exc:
-            errors.append(f"{campaign.get('name', slug)}: {exc}")
-            print(f"ERROR monitoring {slug}: {exc}")
-
-    # Save successful campaign progress even if another campaign failed.
-    write_private_file(github_token, STATE_PATH, state, state_sha)
-    print(f"Monitoring complete. Notifications sent: {total_sent}")
-
-    if errors or notification_errors:
-        if errors:
-            print("Some campaigns failed:")
-            for error in errors:
-                print(f"- {error}")
-        if notification_errors:
-            print("Some notifications failed and will be retried:")
-            for error in notification_errors:
-                print(f"- {error}")
-        sys.exit(1)
+    asyncio.run(
+        run_monitor_session(
+            campaigns, state, state_sha, github_token, telegram_token, chat_id
+        )
+    )
 
 
 if __name__ == "__main__":
