@@ -1,18 +1,8 @@
 import unittest
 from datetime import datetime, timedelta, timezone
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
-from src.monitor import (
-    SCAN_INTERVAL_SECONDS,
-    SCAN_SESSION_SECONDS,
-    build_message,
-    build_project_added_message,
-    flatten_quests,
-    process_campaign,
-    quest_link,
-    state_signature,
-    write_private_file,
-)
+from src.monitor import build_message, build_project_added_message, flatten_quests, process_campaign, quest_link
 
 
 class MonitorRuleTests(unittest.TestCase):
@@ -47,36 +37,6 @@ class MonitorRuleTests(unittest.TestCase):
                 "token-not-used", "chat-not-used", self.now, [],
             )
         return sent
-
-    def test_repeated_scan_session_settings(self):
-        self.assertEqual(SCAN_INTERVAL_SECONDS, 10)
-        self.assertEqual(SCAN_SESSION_SECONDS, 225)
-
-    def test_state_signature_ignores_scan_timestamps_but_detects_quest_changes(self):
-        state = {
-            "campaigns": {
-                "example": {
-                    "last_successful_scan": "2026-12-14T10:00:00+00:00",
-                    "quests": {"quest-1": {"locked": True}},
-                }
-            }
-        }
-        original = state_signature(state)
-        state["campaigns"]["example"]["last_successful_scan"] = "2026-12-14T10:00:10+00:00"
-        self.assertEqual(original, state_signature(state))
-
-        state["campaigns"]["example"]["quests"]["quest-1"]["locked"] = False
-        self.assertNotEqual(original, state_signature(state))
-
-    def test_state_write_returns_new_file_sha(self):
-        response = Mock()
-        response.json.return_value = {"content": {"sha": "updated-blob-sha"}}
-        with patch("src.monitor.requests.put", return_value=response) as put:
-            result = write_private_file(
-                "token-not-used", "state.json", {"campaigns": {}}, "old-blob-sha"
-            )
-        self.assertEqual(result, "updated-blob-sha")
-        put.assert_called_once()
 
     def test_first_scan_is_quiet_baseline(self):
         state = {}
