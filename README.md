@@ -21,7 +21,7 @@ The application reads the private repository using a fine-grained GitHub token s
 
 The monitor checks enabled campaigns when the external cron-job.org schedule dispatches the GitHub Actions workflow (configured for every minute). It uses stable quest IDs to track changes and prevent duplicate notifications. GitHub Actions queueing and runner availability can affect the exact interval.
 
-GitHub scheduled workflows can be delayed by platform load. The 11-minute reminder window is designed to give the five-minute polling schedule more than one opportunity to detect an upcoming opening, but delivery cannot be guaranteed to the exact minute.
+GitHub scheduled workflows can be delayed by platform load. The 11-minute reminder window is designed to give the one-minute polling schedule repeated opportunities to detect an upcoming opening, but delivery cannot be guaranteed to the exact minute.
 
 ## Required Actions secrets
 
