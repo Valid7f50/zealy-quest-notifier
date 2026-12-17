@@ -73,14 +73,14 @@ class MonitorRuleTests(unittest.TestCase):
             )
 
         self.assertEqual(len(sent), 1)
-        self.assertIn("Agent7 | New quest", sent[0][0])
+        self.assertIn("Agent7 | V2 | New quest", sent[0][0])
         self.assertIn("Example quest", sent[0][0])
 
     def test_new_quest_sends_one_notification(self):
         state = {"initialized": True, "quests": {}}
         sent = self.run_scan(self.quest, state)
         self.assertEqual(len(sent), 1)
-        self.assertTrue(sent[0][0].startswith("🆕 <b>Agent7 | New quest</b>"))
+        self.assertTrue(sent[0][0].startswith("🆕 <b>Agent7 | V2 | New quest</b>"))
         self.assertIn("<b>Quest:</b> Example quest", sent[0][0])
 
     def test_timer_lock_sends_one_reminder_in_eleven_minute_window(self):
@@ -99,7 +99,7 @@ class MonitorRuleTests(unittest.TestCase):
         }}}
         sent = self.run_scan(quest, state)
         self.assertEqual(len(sent), 1)
-        self.assertIn("Agent7 | Task unlocking soon", sent[0][0])
+        self.assertIn("Agent7 | V2 | Task unlocking soon", sent[0][0])
         self.assertIn("Unlocking soon", sent[0][0])
         self.assertNotIn("<b>Unlocks:</b>", sent[0][0])
         self.assertNotIn("11 minutes before opening", sent[0][0])
@@ -125,7 +125,7 @@ class MonitorRuleTests(unittest.TestCase):
         available = dict(self.quest)
         sent = self.run_scan(available, state)
         self.assertEqual(len(sent), 1)
-        self.assertIn("Quest is now available", sent[0][0])
+        self.assertIn("Agent7 | V2 | Quest is now available", sent[0][0])
         self.assertTrue(state["quests"]["quest-123"]["unlock_notified"])
 
     def test_timed_quest_does_not_send_second_alert_when_opened(self):
@@ -149,7 +149,7 @@ class MonitorRuleTests(unittest.TestCase):
             "name": "NewProject",
             "url": "https://zealy.io/cw/newproject/questboard",
         })
-        self.assertIn("New project added to monitoring", message)
+        self.assertIn("NewProject | V2 | Project added to monitoring", message)
         self.assertIn("NewProject", message)
         self.assertIn("https://zealy.io/cw/newproject/questboard", message)
 
