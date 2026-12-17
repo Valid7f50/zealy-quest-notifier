@@ -242,17 +242,17 @@ def build_message(kind, campaign, quest, unlock_at=None):
 
     if kind == "new":
         # Put the project first so it remains visible in compact Telegram previews.
-        heading = f"🆕 <b>{community} | New quest</b>"
+        heading = f"🆕 <b>{community} | V2 | New quest</b>"
         community_line = ""
     elif kind == "reminder":
         # Keep the existing 11-minute detection window, but avoid presenting
         # Zealy's estimated unlock timestamp as an exact countdown.
-        heading = f"⏳ <b>{community} | Task unlocking soon</b>"
+        heading = f"⏳ <b>{community} | V2 | Task unlocking soon</b>"
         community_line = ""
         reward_line += "\n<b>Expected:</b> Unlocking soon"
     else:
-        heading = "🔓 <b>Quest is now available</b>"
-        community_line = f"\n<b>Community:</b> {community}"
+        heading = f"🔓 <b>{community} | V2 | Quest is now available</b>"
+        community_line = ""
 
     return (
         f"{heading}{community_line}\n"
@@ -267,8 +267,7 @@ def build_project_added_message(campaign):
     name = html.escape(campaign["name"])
     link = html.escape(campaign["url"], quote=True)
     return (
-        "🆕 <b>New project added to monitoring</b>\n"
-        f"<b>Project:</b> {name}\n"
+        f"🆕 <b>{name} | V2 | Project added to monitoring</b>\n"
         f'<a href="{link}">Open questboard</a>'
     )
 
