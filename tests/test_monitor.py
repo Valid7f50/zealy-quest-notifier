@@ -73,7 +73,7 @@ class MonitorRuleTests(unittest.TestCase):
             )
 
         self.assertEqual(len(sent), 1)
-        self.assertIn("Agent7 | V2 | New quest", sent[0][0])
+        self.assertIn("Agent7 | V2 | 🆕 New quest", sent[0][0])
         self.assertIn("Example quest", sent[0][0])
 
     def test_new_quest_sends_one_notification(self):
