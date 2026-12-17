@@ -80,8 +80,11 @@ class MonitorRuleTests(unittest.TestCase):
         state = {"initialized": True, "quests": {}}
         sent = self.run_scan(self.quest, state)
         self.assertEqual(len(sent), 1)
-        self.assertTrue(sent[0][0].startswith("🆕 <b>Agent7 | V2 | New quest</b>"))
+        self.assertTrue(sent[0][0].startswith("<b>Agent7 | V2 | 🆕 New quest</b>"))
         self.assertIn("<b>Quest:</b> Example quest", sent[0][0])
+        self.assertIn("<b>Category:</b> General", sent[0][0])
+        self.assertIn("<b>Detected:</b> 10 Dec 2026, 01:00:00 PM WAT", sent[0][0])
+        self.assertIn("Open exact quest", sent[0][0])
 
     def test_timer_lock_sends_one_reminder_in_eleven_minute_window(self):
         quest = dict(self.quest)
@@ -99,7 +102,8 @@ class MonitorRuleTests(unittest.TestCase):
         }}}
         sent = self.run_scan(quest, state)
         self.assertEqual(len(sent), 1)
-        self.assertIn("Agent7 | V2 | Task unlocking soon", sent[0][0])
+        self.assertIn("Agent7 | V2 | ⏳ Task unlocking soon", sent[0][0])
+        self.assertIn("<b>Detected:</b> 10 Dec 2026, 01:00:00 PM WAT", sent[0][0])
         self.assertIn("Unlocking soon", sent[0][0])
         self.assertNotIn("<b>Unlocks:</b>", sent[0][0])
         self.assertNotIn("11 minutes before opening", sent[0][0])
@@ -125,7 +129,8 @@ class MonitorRuleTests(unittest.TestCase):
         available = dict(self.quest)
         sent = self.run_scan(available, state)
         self.assertEqual(len(sent), 1)
-        self.assertIn("Agent7 | V2 | Quest is now available", sent[0][0])
+        self.assertIn("Agent7 | V2 | 🔓 Quest is now available", sent[0][0])
+        self.assertIn("<b>Detected:</b> 10 Dec 2026, 01:00:00 PM WAT", sent[0][0])
         self.assertTrue(state["quests"]["quest-123"]["unlock_notified"])
 
     def test_timed_quest_does_not_send_second_alert_when_opened(self):
