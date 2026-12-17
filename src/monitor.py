@@ -6,6 +6,7 @@ import os
 import sys
 import time
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from urllib.parse import urlparse
 
 import requests
@@ -17,6 +18,7 @@ STATE_PATH = "state.json"
 GITHUB_API = "https://api.github.com"
 TELEGRAM_API = "https://api.telegram.org"
 REMINDER_MINUTES = 11
+LAGOS = ZoneInfo("Africa/Lagos")
 QUESTBOARD_FILTERS = "filters=locked&filters=available&filters=inCooldown&filters=inReview"
 
 
@@ -232,33 +234,35 @@ def try_send(token, chat_id, message, errors, context):
         return False
 
 
-def build_message(kind, campaign, quest, unlock_at=None):
+def detected_at_label(now):
+    """Format the detection timestamp in Nigeria time (WAT), including seconds."""
+    return now.astimezone(LAGOS).strftime("%d %b %Y, %I:%M:%S %p WAT")
+
+
+def build_message(kind, campaign, quest, unlock_at=None, detected_at=None):
     name = html.escape(quest["name"])
     community = html.escape(campaign["name"])
     category = html.escape(quest["category_title"])
     link = html.escape(quest_link(campaign["id"], quest), quote=True)
     reward = reward_label(quest)
-    reward_line = f"\n<b>Reward:</b> {html.escape(reward)}" if reward else ""
+    reward_line = f"\\n<b>Reward:</b> {html.escape(reward)}" if reward else ""
+    detected_at = detected_at or datetime.now(timezone.utc)
+    detected_line = f"\\n<b>Detected:</b> {html.escape(detected_at_label(detected_at))}"
 
     if kind == "new":
-        # Put the project first so it remains visible in compact Telegram previews.
-        heading = f"🆕 <b>{community} | V2 | New quest</b>"
-        community_line = ""
+        heading = f"<b>{community} | V2 | 🆕 New quest</b>"
     elif kind == "reminder":
-        # Keep the existing 11-minute detection window, but avoid presenting
-        # Zealy's estimated unlock timestamp as an exact countdown.
-        heading = f"⏳ <b>{community} | V2 | Task unlocking soon</b>"
-        community_line = ""
-        reward_line += "\n<b>Expected:</b> Unlocking soon"
+        heading = f"<b>{community} | V2 | ⏳ Task unlocking soon</b>"
+        reward_line += "\\n<b>Expected:</b> Unlocking soon"
     else:
-        heading = f"🔓 <b>{community} | V2 | Quest is now available</b>"
-        community_line = ""
+        heading = f"<b>{community} | V2 | 🔓 Quest is now available</b>"
 
     return (
-        f"{heading}{community_line}\n"
-        f"<b>Quest:</b> {name}\n"
+        f"{heading}\\n"
+        f"<b>Quest:</b> {name}\\n"
         f"<b>Category:</b> {category}"
-        f"{reward_line}\n"
+        f"{reward_line}"
+        f"{detected_line}\\n"
         f'<a href="{link}">Open exact quest</a>'
     )
 
@@ -296,7 +300,7 @@ def process_campaign(campaign, current_quests, campaign_state, token, chat_id, n
             record.setdefault("unlock_notified", False)
             if was_initialized:
                 if try_send(
-                    token, chat_id, build_message("new", campaign, quest),
+                    token, chat_id, build_message("new", campaign, quest, detected_at=now),
                     notification_errors, f"{campaign['name']} / {quest['name']} (new)",
                 ):
                     record["new_notified"] = True
@@ -321,7 +325,7 @@ def process_campaign(campaign, current_quests, campaign_state, token, chat_id, n
             and now < unlock_at
         ):
             if try_send(
-                token, chat_id, build_message("reminder", campaign, quest, unlock_at),
+                token, chat_id, build_message("reminder", campaign, quest, unlock_at, detected_at=now),
                 notification_errors, f"{campaign['name']} / {quest['name']} (timer reminder)",
             ):
                 record["timer_reminded"] = True
@@ -333,7 +337,7 @@ def process_campaign(campaign, current_quests, campaign_state, token, chat_id, n
                 record["unlock_notified"] = True
             else:
                 if try_send(
-                    token, chat_id, build_message("unlocked", campaign, quest),
+                    token, chat_id, build_message("unlocked", campaign, quest, detected_at=now),
                     notification_errors, f"{campaign['name']} / {quest['name']} (unlocked)",
                 ):
                     record["unlock_notified"] = True
