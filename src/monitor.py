@@ -245,24 +245,24 @@ def build_message(kind, campaign, quest, unlock_at=None, detected_at=None):
     category = html.escape(quest["category_title"])
     link = html.escape(quest_link(campaign["id"], quest), quote=True)
     reward = reward_label(quest)
-    reward_line = f"\\n<b>Reward:</b> {html.escape(reward)}" if reward else ""
+    reward_line = f"\n<b>Reward:</b> {html.escape(reward)}" if reward else ""
     detected_at = detected_at or datetime.now(timezone.utc)
-    detected_line = f"\\n<b>Detected:</b> {html.escape(detected_at_label(detected_at))}"
+    detected_line = f"\n<b>Detected:</b> {html.escape(detected_at_label(detected_at))}"
 
     if kind == "new":
         heading = f"<b>{community} | V2 | 🆕 New quest</b>"
     elif kind == "reminder":
         heading = f"<b>{community} | V2 | ⏳ Task unlocking soon</b>"
-        reward_line += "\\n<b>Expected:</b> Unlocking soon"
+        reward_line += "\n<b>Expected:</b> Unlocking soon"
     else:
         heading = f"<b>{community} | V2 | 🔓 Quest is now available</b>"
 
     return (
-        f"{heading}\\n"
-        f"<b>Quest:</b> {name}\\n"
+        f"{heading}\n"
+        f"<b>Quest:</b> {name}\n"
         f"<b>Category:</b> {category}"
         f"{reward_line}"
-        f"{detected_line}\\n"
+        f"{detected_line}\n"
         f'<a href="{link}">Open exact quest</a>'
     )
 
