@@ -85,6 +85,8 @@ class MonitorRuleTests(unittest.TestCase):
         self.assertIn("<b>Category:</b> General", sent[0][0])
         self.assertIn("<b>Detected:</b> 10 Dec 2026, 01:00:00 PM WAT", sent[0][0])
         self.assertIn("Open exact quest", sent[0][0])
+        self.assertEqual(len(sent[0][0].splitlines()), 5)
+        self.assertNotIn("\\n", sent[0][0])
 
     def test_timer_lock_sends_one_reminder_in_eleven_minute_window(self):
         quest = dict(self.quest)
