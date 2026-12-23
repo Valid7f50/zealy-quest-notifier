@@ -418,6 +418,19 @@ def process_campaign(campaign, current_quests, campaign_state, token, chat_id, n
     return sent_count
 
 
+def reconcile_monitored_projects(state, campaigns):
+    """Forget removed projects while preserving tracking for still-enabled projects."""
+    if "monitored_projects" not in state:
+        # Existing installations migrate quietly: previously known campaigns
+        # are treated as already announced.
+        state["monitored_projects"] = list(state.get("campaigns", {}).keys())
+
+    configured_projects = {campaign["id"] for campaign in campaigns}
+    tracked_projects = set(state["monitored_projects"]) & configured_projects
+    state["monitored_projects"] = sorted(tracked_projects)
+    return tracked_projects
+
+
 def main():
     github_token = os.environ["DATA_REPO_TOKEN"]
     telegram_token = os.environ["BOT_TOKEN"]
@@ -429,11 +442,9 @@ def main():
     state.setdefault("campaigns", {})
 
     campaigns = [item for item in config.get("campaigns", []) if item.get("enabled", True)]
-    # Migrate existing monitored projects quietly. Only projects added after this
-    # baseline receive a project-added announcement.
-    if "monitored_projects" not in state:
-        state["monitored_projects"] = list(state["campaigns"].keys())
-    tracked_projects = set(state["monitored_projects"])
+    # Reconcile tracking against the enabled config. Projects removed from
+    # campaigns.json are forgotten here, so adding them again triggers an alert.
+    tracked_projects = reconcile_monitored_projects(state, campaigns)
     now = datetime.now(timezone.utc)
     errors = []
     notification_errors = []
