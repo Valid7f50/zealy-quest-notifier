@@ -59,39 +59,103 @@ def write_private_file(token, path, value, sha):
 
 
 async def fetch_questboard(browser, campaign, semaphore):
-    """Fetch one complete questboard using a shared browser and bounded concurrency."""
+    """Fetch one questboard and retain useful browser/network diagnostics on failure."""
     slug = campaign["id"]
     expected = f"/communities/{slug}/questboard/v2"
 
     def is_questboard_response(response):
-        # Match the endpoint even for non-200 responses so the real HTTP error
-        # is reported instead of misleadingly timing out while waiting for 200.
         return expected in response.url and "api-v1.zealy.io" in response.url
+
+    def safe_url(value):
+        parsed = urlparse(value)
+        return f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
 
     async with semaphore:
         page = await browser.new_page()
-        try:
-            # Zealy occasionally responds slowly. Allow a longer window and
-            # inspect the actual response status once the endpoint is observed.
-            async with page.expect_response(is_questboard_response, timeout=60000) as response_info:
-                response = await page.goto(
-                    campaign["url"],
-                    wait_until="domcontentloaded",
-                    timeout=60000,
-                )
-                if response is None or response.status >= 400:
-                    raise RuntimeError(
-                        f"Questboard page returned HTTP {response.status if response else 'no response'}"
-                    )
+        diagnostics = {
+            "api_requests": [],
+            "api_responses": [],
+            "api_failures": [],
+            "page_errors": [],
+            "navigation": None,
+        }
 
-            api_response = await response_info.value
-            if api_response.status >= 400:
-                raise RuntimeError(
-                    f"Zealy questboard API returned HTTP {api_response.status} for {slug}"
+        def on_request(request):
+            if expected in request.url and "api-v1.zealy.io" in request.url:
+                diagnostics["api_requests"].append(
+                    f"{request.method} {safe_url(request.url)}"
                 )
-            categories = await api_response.json()
+
+        def on_response(response):
+            if expected in response.url and "api-v1.zealy.io" in response.url:
+                diagnostics["api_responses"].append(
+                    f"HTTP {response.status} {response.status_text} {safe_url(response.url)}"
+                )
+
+        def on_request_failed(request):
+            if expected in request.url and "api-v1.zealy.io" in request.url:
+                diagnostics["api_failures"].append(
+                    f"{request.method} {safe_url(request.url)}: "
+                    f"{request.failure or 'request failed'}"
+                )
+
+        def on_page_error(error):
+            diagnostics["page_errors"].append(str(error))
+
+        page.on("request", on_request)
+        page.on("response", on_response)
+        page.on("requestfailed", on_request_failed)
+        page.on("pageerror", on_page_error)
+
+        def diagnostic_summary():
+            navigation = diagnostics["navigation"] or "not completed"
+            requests = diagnostics["api_requests"][-5:] or ["none observed"]
+            responses = diagnostics["api_responses"][-5:] or ["none observed"]
+            failures = diagnostics["api_failures"][-3:] or ["none"]
+            page_errors = diagnostics["page_errors"][-3:] or ["none"]
+            return (
+                f"Diagnostics for {slug}: navigation={navigation}; "
+                f"questboard API requests={requests}; "
+                f"questboard API responses={responses}; "
+                f"request failures={failures}; page errors={page_errors}; "
+                f"final page URL={safe_url(page.url) if page.url else 'blank'}"
+            )
+
+        try:
+            try:
+                async with page.expect_response(is_questboard_response, timeout=60000) as response_info:
+                    response = await page.goto(
+                        campaign["url"],
+                        wait_until="domcontentloaded",
+                        timeout=60000,
+                    )
+                    if response is None:
+                        diagnostics["navigation"] = "no main-document response"
+                        raise RuntimeError("Questboard page navigation returned no response")
+                    diagnostics["navigation"] = (
+                        f"HTTP {response.status} {response.status_text} "
+                        f"{safe_url(response.url)}"
+                    )
+                    if response.status >= 400:
+                        raise RuntimeError(
+                            f"Questboard page returned HTTP {response.status}"
+                        )
+
+                api_response = await response_info.value
+                if api_response.status >= 400:
+                    raise RuntimeError(
+                        f"Zealy questboard API returned HTTP {api_response.status} "
+                        f"{api_response.status_text} for {slug}"
+                    )
+                categories = await api_response.json()
+            except Exception as exc:
+                raise RuntimeError(f"{exc}. {diagnostic_summary()}") from exc
+
             if not isinstance(categories, list):
-                raise RuntimeError(f"Questboard response for {slug} was not a category list")
+                raise RuntimeError(
+                    f"Questboard response for {slug} was not a category list. "
+                    f"{diagnostic_summary()}"
+                )
 
             actual_count = sum(len(category.get("quests", [])) for category in categories)
             expected_count = sum(
@@ -100,7 +164,8 @@ async def fetch_questboard(browser, campaign, semaphore):
             )
             if actual_count != expected_count:
                 raise RuntimeError(
-                    f"Incomplete questboard for {slug}: received {actual_count} of {expected_count} quests"
+                    f"Incomplete questboard for {slug}: received {actual_count} "
+                    f"of {expected_count} quests. {diagnostic_summary()}"
                 )
             return categories
         finally:
