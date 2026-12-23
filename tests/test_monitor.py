@@ -2,7 +2,41 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
-from src.monitor import build_message, build_project_added_message, flatten_quests, process_campaign, quest_link
+from src.monitor import build_message, build_project_added_message, flatten_quests, process_campaign, quest_link, reconcile_monitored_projects
+
+
+class ProjectTrackingTests(unittest.TestCase):
+    def test_removed_project_is_pruned_from_tracking(self):
+        state = {
+            "campaigns": {"old-project": {"initialized": True}},
+            "monitored_projects": ["old-project", "still-enabled"],
+        }
+        campaigns = [{"id": "still-enabled"}]
+
+        tracked = reconcile_monitored_projects(state, campaigns)
+
+        self.assertEqual(tracked, {"still-enabled"})
+        self.assertEqual(state["monitored_projects"], ["still-enabled"])
+        # Pruning tracking must not delete saved quest history.
+        self.assertIn("old-project", state["campaigns"])
+
+    def test_readded_project_is_untracked_and_can_trigger_added_alert(self):
+        state = {"monitored_projects": ["still-enabled"]}
+        campaigns = [{"id": "still-enabled"}, {"id": "readded-project"}]
+
+        tracked = reconcile_monitored_projects(state, campaigns)
+
+        self.assertNotIn("readded-project", tracked)
+        self.assertEqual(state["monitored_projects"], ["still-enabled"])
+
+    def test_first_run_migration_remains_quiet_for_existing_campaigns(self):
+        state = {"campaigns": {"existing-project": {"initialized": True}}}
+        campaigns = [{"id": "existing-project"}, {"id": "new-project"}]
+
+        tracked = reconcile_monitored_projects(state, campaigns)
+
+        self.assertEqual(tracked, {"existing-project"})
+        self.assertEqual(state["monitored_projects"], ["existing-project"])
 
 
 class MonitorRuleTests(unittest.TestCase):
