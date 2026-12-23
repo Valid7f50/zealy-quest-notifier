@@ -64,18 +64,16 @@ async def fetch_questboard(browser, campaign, semaphore):
     expected = f"/communities/{slug}/questboard/v2"
 
     def is_questboard_response(response):
-        return (
-            expected in response.url
-            and "api-v1.zealy.io" in response.url
-            and response.status == 200
-        )
+        # Match the endpoint even for non-200 responses so the real HTTP error
+        # is reported instead of misleadingly timing out while waiting for 200.
+        return expected in response.url and "api-v1.zealy.io" in response.url
 
     async with semaphore:
         page = await browser.new_page()
         try:
-            # Wait for the actual Zealy API response rather than sleeping for a
-            # fixed five seconds after every page navigation.
-            async with page.expect_response(is_questboard_response, timeout=30000) as response_info:
+            # Zealy occasionally responds slowly. Allow a longer window and
+            # inspect the actual response status once the endpoint is observed.
+            async with page.expect_response(is_questboard_response, timeout=60000) as response_info:
                 response = await page.goto(
                     campaign["url"],
                     wait_until="domcontentloaded",
@@ -87,6 +85,10 @@ async def fetch_questboard(browser, campaign, semaphore):
                     )
 
             api_response = await response_info.value
+            if api_response.status >= 400:
+                raise RuntimeError(
+                    f"Zealy questboard API returned HTTP {api_response.status} for {slug}"
+                )
             categories = await api_response.json()
             if not isinstance(categories, list):
                 raise RuntimeError(f"Questboard response for {slug} was not a category list")
@@ -372,6 +374,19 @@ def main():
     notification_errors = []
     total_sent = 0
 
+    # Announce newly configured projects immediately. Their first scan may
+    # fail independently, but that must not suppress the project-added alert.
+    for campaign in campaigns:
+        slug = campaign["id"]
+        if slug not in tracked_projects:
+            if try_send(
+                telegram_token, chat_id, build_project_added_message(campaign),
+                notification_errors, f"{campaign['name']} (project added)",
+            ):
+                tracked_projects.add(slug)
+                state["monitored_projects"] = sorted(tracked_projects)
+                total_sent += 1
+
     # Fetch all questboards concurrently, then process their results in config
     # order so state updates and Telegram notifications remain deterministic.
     fetch_results = asyncio.run(fetch_all_questboards(campaigns))
@@ -388,16 +403,6 @@ def main():
                 telegram_token, chat_id, now, notification_errors,
             )
             total_sent += sent
-
-            # Announce a newly added project only after its first successful scan.
-            if slug not in tracked_projects:
-                if try_send(
-                    telegram_token, chat_id, build_project_added_message(campaign),
-                    notification_errors, f"{campaign['name']} (project added)",
-                ):
-                    tracked_projects.add(slug)
-                    state["monitored_projects"] = sorted(tracked_projects)
-                    total_sent += 1
 
             print(
                 f"Monitored {campaign['name']}: {len(current_quests)} quests, "
